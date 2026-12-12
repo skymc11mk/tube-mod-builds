@@ -1,0 +1,2102 @@
+diff --git a/src/contents.rs b/src/contents.rs
+index 91d1b1f..785a7f1 100644
+--- a/src/contents.rs
++++ b/src/contents.rs
+@@ -383,7 +383,7 @@ impl Contents {
+ 
+ /// The stack's item id.
+ pub fn item_id(host: &dyn Host, stack: &ItemStack) -> String {
+-    stack.item().id(host).to_string()
++    stack.item().id(host).unwrap_or_default().to_string()
+ }
+ 
+ /// `stack` with `count` (a count of 0 is nothing).
+diff --git a/src/crafting.rs b/src/crafting.rs
+index c6d82f8..d00d5d8 100644
+--- a/src/crafting.rs
++++ b/src/crafting.rs
+@@ -10,7 +10,7 @@
+ use std::collections::HashMap;
+ 
+ use mod_api::serde_json::Value;
+-use mod_api::{CraftingGrid, CraftingRecipeCodec, CraftingRecipeKind, ItemKey, ItemStack, Registrar, Tag};
++use mod_api::{CraftingGrid, CraftingRecipeKind, ItemKey, ItemStack, Registrar, Tag};
+ 
+ use crate::contents::{Nbt, custom_data, get_int, put, set_custom_data};
+ 
+@@ -216,10 +216,6 @@ impl UpgradeNextTier {
+ impl CraftingRecipeKind for UpgradeNextTier {
+     type Value = Shaped;
+ 
+-    fn codec(&self) -> Option<CraftingRecipeCodec<Shaped>> {
+-        Some(CraftingRecipeCodec::wire())
+-    }
+-
+     fn decode(&self, json: &str) -> Result<Shaped, String> {
+         let d: Value = mod_api::serde_json::from_str(json).map_err(|e| e.to_string())?;
+         let ids = |v: &Value| -> Result<Vec<String>, String> {
+@@ -279,14 +275,14 @@ impl CraftingRecipeKind for UpgradeNextTier {
+         Ok(mod_api::serde_json::json!({"pattern": v.pattern, "key": key, "result": {"id": v.result, "count": v.count}, "copy": v.copy}).to_string())
+     }
+ 
+-    fn matches(&self, v: &Shaped, grid: CraftingGrid) -> bool {
++    fn matches(&self, _context: &dyn mod_api::LoopContext, v: &Shaped, grid: CraftingGrid) -> bool {
+         if !v.ingredients.is_empty() {
+             return self.shapeless(v, &grid).is_some();
+         }
+         self.layout(v, &grid).is_some()
+     }
+ 
+-    fn assemble(&self, v: &Shaped, grid: CraftingGrid) -> Option<ItemStack> {
++    fn assemble(&self, _context: &dyn mod_api::LoopContext, v: &Shaped, grid: CraftingGrid) -> Option<ItemStack> {
+         if !v.ingredients.is_empty() {
+             let kept = self.shapeless(v, &grid)?;
+             let mut out = ItemStack::new(*self.keys.get(&v.result)?, v.count.max(1))?;
+@@ -407,10 +403,6 @@ pub fn set_colors(stack: &mut ItemStack, main: i32, accent: i32) {
+ impl CraftingRecipeKind for StorageDye {
+     type Value = Dye;
+ 
+-    fn codec(&self) -> Option<CraftingRecipeCodec<Dye>> {
+-        Some(CraftingRecipeCodec::wire())
+-    }
+-
+     fn decode(&self, json: &str) -> Result<Dye, String> {
+         let d: Value = mod_api::serde_json::from_str(json).map_err(|e| e.to_string())?;
+         let storage: Vec<String> = d["storage"].as_array().ok_or("no storage")?.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+@@ -431,7 +423,7 @@ impl CraftingRecipeKind for StorageDye {
+             "main_key": v.main_key, "accent_key": v.accent_key}).to_string())
+     }
+ 
+-    fn matches(&self, v: &Dye, grid: CraftingGrid) -> bool {
++    fn matches(&self, _context: &dyn mod_api::LoopContext, v: &Dye, grid: CraftingGrid) -> bool {
+         let mut storage = 0;
+         let mut dyes = 0;
+         for s in grid.cells.iter().flatten() {
+@@ -446,7 +438,7 @@ impl CraftingRecipeKind for StorageDye {
+         storage == 1 && dyes > 0
+     }
+ 
+-    fn assemble(&self, v: &Dye, grid: CraftingGrid) -> Option<ItemStack> {
++    fn assemble(&self, _context: &dyn mod_api::LoopContext, v: &Dye, grid: CraftingGrid) -> Option<ItemStack> {
+         let w = grid.width as usize;
+         let mut storage = None;
+         let mut column_dyes: Vec<(usize, u32)> = Vec::new();
+diff --git a/src/lib.rs b/src/lib.rs
+index 1b093af..086ecac 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -21,6 +21,8 @@
+ //! jukebox, tank, battery, pump, XP pump, tool swapper, stonecutter, anvil, smithing, inception, everlasting and
+ //! infinity upgrades (they sit in their slot and do nothing), the filter upgrade (it filters automation, and a
+ //! placed backpack offers none), the backpack's render on the player's back, mobs spawning with backpacks.
++use crate::starling_sync2::HostMenus as _;
++use crate::starling_sync2::PlacementLook as _;
+ mod contents;
+ mod crafting;
+ mod menu;
+@@ -40,7 +42,7 @@ use mod_api::{
+     BuildCreativeModeTabContentsEvent, CanFitInsideContainerItemsEvent, ClientHost, DataLoadContext, Flow, Hand, Host,
+     HostSide, Hooks, IPayloadContext, IPayloadHandler, ITEMS, InputKeyEvent, InteractionResult, ItemPart,
+     ItemPickedUpPostEvent, ItemResource, ItemStack, KeyAction, KeyRegistration, LeftClickBlockEvent, LevelHost,
+-    LoopContext, LootTableLoadEvent, MenuClickedEvent, MenuClosedEvent, MenuReplace, ModContainer,
++    LoopContext, LootTableLoadEvent, MenuClickedEvent, MenuReplace, ModContainer,
+     OnBlockPlacedByEvent, PayloadBytes, PayloadHandleError, PayloadId, Registrar, RegistrationContext,
+     ResourceHandler, RightClickBlockEvent, RightClickItemEvent, ServerHost, ServerTickEvent, ServerTickPhase,
+     SoundSource, StateForPlacementEvent, TooltipEvent, UseItemOnEvent, UseOnEvent, UseWithoutItemEvent,
+@@ -129,7 +131,7 @@ impl Shared {
+                         Family::ShulkerBox => "minecraft:block.shulker_box.open",
+                         _ => "minecraft:block.barrel.open",
+                     };
+-                    level.play_sound(host, sound, at, SoundSource::Blocks, 0.5, 1.0);
++                    level.play_sound(host, sound, at, SoundSource::Blocks, 0.5, 1.0, None);
+                     if family == Family::Barrel {
+                         storage::change_props(host, level, pos, &[("open", "true")]);
+                     }
+@@ -158,7 +160,7 @@ impl Shared {
+             Family::ShulkerBox => "minecraft:block.shulker_box.close",
+             _ => "minecraft:block.barrel.close",
+         };
+-        level.play_sound(host, sound, at, SoundSource::Blocks, 0.5, 1.0);
++        level.play_sound(host, sound, at, SoundSource::Blocks, 0.5, 1.0, None);
+         if kind.family == Family::Barrel {
+             storage::change_props(host, level, *pos, &[("open", "false")]);
+         }
+@@ -206,7 +208,7 @@ impl Shared {
+         }
+     }
+ 
+-    fn click(&self, host: &mut dyn ServerHost, ev: &MenuClickedEvent) {
++    fn click(&self, host: &mut dyn ServerHost, ev: &MenuClickedEvent<'_>) {
+         let uuid = ev.uuid;
+         let Some(mut s) = lock(&self.sessions).get(&uuid).filter(|s| s.window == ev.window).cloned() else { return };
+         let Some(loc) = places::find(host, uuid, &s.loc, s.id) else {
+@@ -303,7 +305,7 @@ fn place(host: &mut dyn ServerHost, uuid: u128, hand: Hand, pos: [i32; 3], face:
+         "minecraft:air", "minecraft:cave_air", "minecraft:void_air", "minecraft:short_grass", "minecraft:fern",
+         "minecraft:snow", "minecraft:dead_bush", "minecraft:vine", "minecraft:water",
+     ];
+-    let id_at = |host: &dyn mod_api::Host, p: [i32; 3]| level.block(host, p).map(|k| k.id(host).to_string()).unwrap_or_default();
++    let id_at = |host: &dyn mod_api::Host, p: [i32; 3]| level.block(host, p).and_then(|k| k.id(host).map(str::to_string)).unwrap_or_default();
+     let target = if REPLACEABLE.contains(&id_at(&*host, pos).as_str()) {
+         pos
+     } else {
+@@ -337,7 +339,7 @@ fn place(host: &mut dyn ServerHost, uuid: u128, hand: Hand, pos: [i32; 3], face:
+         places::set_slot(host, player, slot, stack.clone().shrink(1));
+     }
+     let at = target.map(|v| f64::from(v) + 0.5);
+-    level.play_sound(host, "minecraft:block.wool.place", at, SoundSource::Blocks, 1.0, 0.8);
++    level.play_sound(host, "minecraft:block.wool.place", at, SoundSource::Blocks, 1.0, 0.8, None);
+     true
+ }
+ 
+@@ -361,7 +363,7 @@ fn pick_up(host: &mut dyn ServerHost, uuid: u128, dim: &str, pos: [i32; 3]) -> b
+         _ => places::give_or_drop(host, player, &st),
+     }
+     let at = pos.map(|v| f64::from(v) + 0.5);
+-    level.play_sound(host, "minecraft:item.armor.equip_leather", at, SoundSource::Blocks, 0.5, 1.0);
++    level.play_sound(host, "minecraft:item.armor.equip_leather", at, SoundSource::Blocks, 0.5, 1.0, None);
+     true
+ }
+ 
+@@ -400,13 +402,13 @@ impl ItemPart for StorageItemPart {
+         event.fits = false;
+     }
+ 
+-    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
++    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_, '_>) {
+         let Some(kind) = storage_items::by_item(&contents::item_id(host, event.stack)) else { return };
+         let c = Contents::read(host, event.stack, kind);
+         let used = c.slots.iter().flatten().count();
+         event.lines.push((mod_api::Text::literal(format!("§7{used} of {} slots used", kind.slots)), 0xFFAAAAAA));
+         for u in c.upgrades.iter().flatten() {
+-            let name = host.hover_name(u);
++            let Ok(name) = host.hover_name(u).map(|t| host.text_string(&t)) else { continue };
+             event.lines.push((mod_api::Text::literal(format!("§9{name}")), 0xFF5555FF));
+         }
+         let unknown = c.unknown_count();
+@@ -424,7 +426,10 @@ struct StorageBlockPart(Arc<Shared>);
+ 
+ #[mod_api::sunrise_part]
+ impl BlockPart for StorageBlockPart {
+-    fn use_item_on(&self, host: &mut dyn ServerHost, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
++    fn use_item_on(&self, side: mod_api::HostSide<'_>, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
++        let mod_api::HostSide::Server(host) = side else {
++            return None;
++        };
+         let click = event.click;
+         if !matches!(click.hand, Hand::Main) {
+             return Some(InteractionResult::Success);
+@@ -432,7 +437,7 @@ impl BlockPart for StorageBlockPart {
+         // An empty hand goes on to use_without_item (the vanilla TRY_WITH_EMPTY_HAND), where sneaking takes it.
+         let empty = host
+             .player(click.player)
+-            .and_then(|p| mod_api::LivingRef::new(p.entity()).hand_item(&*host, Hand::Main))
++            .and_then(|p| mod_api::LivingRef::new(p.entity()).with_hand_item(&*host, Hand::Main, |stack| stack.project()).flatten())
+             .is_none_or(|s| s.count() == 0);
+         if empty {
+             return None;
+@@ -442,7 +447,10 @@ impl BlockPart for StorageBlockPart {
+         Some(InteractionResult::Success)
+     }
+ 
+-    fn use_without_item(&self, host: &mut dyn ServerHost, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
++    fn use_without_item(&self, side: mod_api::HostSide<'_>, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
++        let mod_api::HostSide::Server(host) = side else {
++            return None;
++        };
+         let click = event.click;
+         if !matches!(click.hand, Hand::Main) {
+             return Some(InteractionResult::Success);
+@@ -478,7 +486,7 @@ impl ItemPart for PlacedItemPart {
+         }
+     }
+ 
+-    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_>) {
++    fn tooltip(&self, host: &dyn ClientHost, event: &mut TooltipEvent<'_, '_>) {
+         let Some(kind) = storage_items::by_item(&contents::item_id(host, event.stack)) else { return };
+         if kind.family == Family::LimitedBarrel {
+             let s = if kind.slots == 1 { "slot" } else { "slots" };
+@@ -493,7 +501,7 @@ impl ItemPart for PlacedItemPart {
+             event.lines.push((mod_api::Text::literal(format!("§7{used} of {} slots used", c.slots.len())), 0xFFAAAAAA));
+         }
+         for u in c.upgrades.iter().flatten() {
+-            let name = host.hover_name(u);
++            let Ok(name) = host.hover_name(u).map(|t| host.text_string(&t)) else { continue };
+             event.lines.push((mod_api::Text::literal(format!("§9{name}")), 0xFF5555FF));
+         }
+         let unknown = c.unknown_count();
+@@ -508,11 +516,12 @@ struct StorageBlock(Arc<Shared>);
+ 
+ #[mod_api::sunrise_part]
+ impl BlockPart for StorageBlock {
+-    fn state_for_placement(&self, level: &dyn LevelHost, event: &mut StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
++    fn state_for_placement(&self, level: mod_api::LevelSide<'_>, event: &mut StateForPlacementEvent<'_>) -> Option<Option<BlockState>> {
++        let (mod_api::LevelSide::Server(level) | mod_api::LevelSide::Client(level)) = level;
+         let block = level.state_block(event.state)?.to_string();
+         let kind = storage::kind_of_block(&block)?;
+         let ctx = event.context;
+-        let facing = storage::placement_facing(kind.family, ctx.yaw, ctx.pitch, ctx.face);
++        let facing = storage::placement_facing(kind.family, ctx.yaw(), ctx.pitch(), ctx.face);
+         let current = level.state_string(event.state)?;
+         let rest = current.split_once('[').map(|(_, r)| r.trim_end_matches(']').to_string()).unwrap_or_default();
+         let mut props: Vec<String> = rest.split(',').filter(|kv| !kv.is_empty() && !kv.starts_with("facing=")).map(str::to_string).collect();
+@@ -520,7 +529,10 @@ impl BlockPart for StorageBlock {
+         level.block_state_id(&format!("{block}[{}]", props.join(","))).map(Some)
+     }
+ 
+-    fn use_item_on(&self, host: &mut dyn ServerHost, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
++    fn use_item_on(&self, side: mod_api::HostSide<'_>, event: &mut UseItemOnEvent<'_>) -> Option<InteractionResult> {
++        let mod_api::HostSide::Server(host) = side else {
++            return None;
++        };
+         let click = event.click;
+         if !matches!(click.hand, Hand::Main) {
+             return Some(InteractionResult::Success);
+@@ -532,7 +544,10 @@ impl BlockPart for StorageBlock {
+         self.0.use_storage(host, click, true)
+     }
+ 
+-    fn use_without_item(&self, host: &mut dyn ServerHost, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
++    fn use_without_item(&self, side: mod_api::HostSide<'_>, event: &mut UseWithoutItemEvent<'_>) -> Option<InteractionResult> {
++        let mod_api::HostSide::Server(host) = side else {
++            return None;
++        };
+         let click = event.click;
+         if !matches!(click.hand, Hand::Main) {
+             return Some(InteractionResult::Success);
+@@ -549,14 +564,30 @@ impl BlockPart for StorageEntity {}
+ 
+ #[mod_api::sunrise_part]
+ impl BlockEntityPart for StorageEntity {
+-    fn block_entity_on_load(&self, host: HostSide<'_>, event: &mut BlockEntityOnLoadEvent) {
+-        let HostSide::Server(host) = host else { return };
+-        if let (Some(level), Some(pos)) = (event.entity.level(&*host), event.entity.position(&*host)) {
++    fn block_entity_on_load(&self, event: &mut BlockEntityOnLoadEvent<'_>) {
++        // Starling's port: the block entity is lent through the event's subject.
++        let mod_api::BlockEntitySideScope::Server(scope) = &mut event.subject else { return };
++        if let Some((level, pos)) = scope.with_view(|view| (view.level(), view.position())) {
+             self.0.placed.note(level, pos);
+         }
+     }
+ }
+ 
++/// A click in an open storage's menu.
++struct Clicks(Arc<Shared>);
++
++#[mod_api::sunrise_part]
++impl mod_api::MenuPart for Clicks {
++    fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent<'_>) -> Flow {
++        if lock(&self.0.sessions).get(&event.uuid).is_some_and(|s| s.window == event.window) {
++            self.0.click(host, event);
++            Flow::Cancel
++        } else {
++            Flow::Continue
++        }
++    }
++}
++
+ impl Shared {
+     /// StorageBlockBase.use: opens the storage (a double chest's main half); a packed storage doesn't open; a limited
+     /// barrel's front takes the held stack (twice in 10 ticks: every stack of that item) instead.
+@@ -597,6 +628,11 @@ struct Mod {
+ #[mod_api::sunrise_mod]
+ impl Hooks for Mod {
+     fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
++        // Starling's port: Sunrise asks the menu type's Part about a click; the storages open the
++        // chest menus `open_menu` opens, one to six rows.
++        for rows in 1..=6 {
++            r.menu_part(&format!("minecraft:generic_9x{rows}"), Clicks(self.shared.clone()));
++        }
+         let has = |ns: &str| cx.mods().iter().any(|p| p.namespaces().any(|n| n == ns));
+         let backpacks = has("sophisticatedbackpacks");
+         let storage_loaded = has("sophisticatedstorage");
+@@ -627,8 +663,8 @@ impl Hooks for Mod {
+             let key = r.block_key(s.id);
+             r.block_part(key, StorageBlock(self.shared.clone()));
+             r.block_container(&key, ModContainer { slots: 1, ..Default::default() });
+-            r.block_capability_before_game(&ITEMS, &key, |host, at: BlockSide, _, _| {
+-                storage::Handler::new(&*host, at.level, at.pos).map(|h| Box::new(h) as Box<dyn ResourceHandler<ItemResource>>)
++            r.block_capability_before_game(&ITEMS, &key, |_host, at: BlockSide, _, _, offer| {
++                offer.offer(|| Box::new(storage::Handler::new(at.level, at.pos)) as Box<dyn ResourceHandler<ItemResource>>);
+             });
+             storage_blocks.push(s.id);
+         }
+@@ -748,17 +784,21 @@ impl Hooks for Mod {
+     /// The jar's creative tab lists every wood of a chest or barrel (WoodStorageBlockBase.addCreativeTabItems); the
+     /// tab's json leaves them out, so they come here, after its shulker boxes, blocks and upgrades. (The dyed variants
+     /// the jar lists too are left out: Horizon draws storage untinted.)
+-    fn build_creative_mode_tab_contents(&self, host: &mut dyn ClientHost, event: &mut BuildCreativeModeTabContentsEvent<'_>) {
++    fn build_creative_mode_tab_contents(&self, host: HostSide<'_>, event: &mut BuildCreativeModeTabContentsEvent<'_>) {
+         if event.tab != "sophisticatedstorage:main" {
+             return;
+         }
+-        let h: &dyn Host = &*host;
++        // Starling's port: the tab is edited through its handle, on either side.
++        let h: &dyn Host = match &host {
++            HostSide::Server(host) => &**host,
++            HostSide::Client(host) => &**host,
++        };
+         for kind in storage_items::STORAGE.iter().filter(|k| storage_items::wooden(k)) {
+             let Some(st) = storage::new_stack(h, kind.id) else { continue };
+             for w in storage_items::WOODS {
+                 let mut s = st.clone();
+                 storage::set_wood(&mut s, kind, w);
+-                event.items.push(s);
++                let _ = event.output.insert(mod_api::CreativeTabPlacement::Last, s, mod_api::CreativeTabVisibility::Both);
+             }
+         }
+     }
+@@ -780,19 +820,6 @@ impl Hooks for Mod {
+         Flow::Cancel
+     }
+ 
+-    fn menu_clicked(&self, host: &mut dyn ServerHost, event: &mut MenuClickedEvent) {
+-        self.shared.click(host, event);
+-    }
+-
+-    fn menu_closed(&self, host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
+-        let prev = {
+-            let mut sessions = lock(&self.shared.sessions);
+-            if sessions.get(&event.uuid).is_some_and(|s| s.window == event.window) { sessions.remove(&event.uuid) } else { None }
+-        };
+-        if let Some(prev) = prev {
+-            self.shared.closed_block(host, &prev.loc);
+-        }
+-    }
+ 
+     /// What vanilla's pickup put in the inventory goes on into a backpack with a pickup upgrade.
+     fn item_picked_up_post(&self, host: &mut dyn ServerHost, event: &mut ItemPickedUpPostEvent<'_>) {
+@@ -807,7 +834,9 @@ impl Hooks for Mod {
+         if !matches!(event.action, KeyAction::Press) {
+             return;
+         }
+-        let Some((key, _)) = host.mod_key("sophisticatedcore", KEY) else { return };
++        // Starling's port: Sunrise's key mappings are handles.
++        let Ok(mapping) = host.mod_key_mapping("sophisticatedcore", KEY) else { return };
++        let Some(key) = mapping.binding(&*host).ok().map(|(name, _)| name.to_owned()) else { return };
+         if event.key != key {
+             return;
+         }
+@@ -819,4 +848,32 @@ impl Hooks for Mod {
+             eprintln!("[sophisticatedcore] open: {e:?}");
+         }
+     }
++
++    /// Starling's port: Horizon's `menu_closed` notice, which Sunrise folds into this one.
++    fn player_container_close(
++        &self,
++        host: &mut dyn mod_api::ServerHost,
++        event: &mut mod_api::PlayerContainerCloseEvent<'_>,
++    ) {
++        let mut closed = crate::starling_sync2::menu_closed(&*host, event);
++        self.starling_menu_closed(host, &mut closed);
++    }
++
+ }
++
++impl Mod {
++    /// Starling's port: Horizon's `menu_closed`, as the mod wrote it, called by
++    /// `player_container_close` with the old event.
++    fn starling_menu_closed(&self, host: &mut dyn ServerHost, event: &mut crate::starling_sync2::MenuClosedEvent) {
++        let prev = {
++            let mut sessions = lock(&self.shared.sessions);
++            if sessions.get(&event.uuid).is_some_and(|s| s.window == event.window) { sessions.remove(&event.uuid) } else { None }
++        };
++        if let Some(prev) = prev {
++            self.shared.closed_block(host, &prev.loc);
++        }
++    }
++}
++
++
++mod starling_sync2;
+diff --git a/src/menu.rs b/src/menu.rs
+index 1e2dc70..07b220f 100644
+--- a/src/menu.rs
++++ b/src/menu.rs
+@@ -7,6 +7,7 @@
+ //! notes/ports/toms_storage.md), so there is no cursor: a click on a stored stack moves it to the inventory (a
+ //! stack, half with the right button), a click on an inventory stack puts it in (one with the right button),
+ //! shift-click on an upgrade in the inventory puts it in an upgrade slot.
++use crate::starling_sync2::HostMenus as _;
+ use mod_api::{Compound, Host, Identifier, ItemStack, MenuClickedEvent, MenuReplace, PlayerRef, RecipeInput, ServerHost, Tag, Text};
+ 
+ use crate::contents::{self, Contents};
+diff --git a/src/places.rs b/src/places.rs
+index b707417..38ce82a 100644
+--- a/src/places.rs
++++ b/src/places.rs
+@@ -1,7 +1,8 @@
+ //! Where a storage item is: a player's inventory slot, a trinkets slot, or a placed block's block entity; and the
+ //! player's inventory as the menu and the upgrades read and write it.
++use crate::starling_sync2::AttachmentType;
+ use mod_api::{
+-    AttachmentCodec, AttachmentError, AttachmentType, Compound, Holder, Host, HostTransaction, ItemStack, PlayerRef,
++    AttachmentCodec, AttachmentError, Compound, Holder, Host, HostTransaction, ItemStack, PlayerRef,
+     ServerHost, Tag, Text,
+ };
+ 
+@@ -21,7 +22,7 @@ pub static WORN: AttachmentType<Compound> = AttachmentType {
+     namespace: "trinkets",
+     name: "worn",
+     default: empty,
+-    codec: Some(AttachmentCodec { encode: same_compound, decode: same_compound }),
++    codec: Some(AttachmentCodec { encode: |value, _| same_compound(value).map(Some), decode: |saved, _| same_compound(saved) }),
+     copy_on_death: true,
+     sync: true,
+ };
+@@ -41,7 +42,7 @@ pub enum Loc {
+ pub fn worn(host: &mut dyn Host, uuid: u128, slot: &str) -> Option<ItemStack> {
+     let c = WORN.get(host, Holder::Player(uuid)).unwrap_or_default();
+     match c.at(slot) {
+-        Some(Tag::Compound(t)) => ItemStack::from_nbt(&*host, t),
++        Some(Tag::Compound(t)) => ItemStack::from_nbt(&*host, &t),
+         _ => None,
+     }
+ }
+@@ -67,7 +68,7 @@ pub fn set_worn(host: &mut dyn Host, uuid: u128, slot: &str, stack: Option<ItemS
+ /// reads as empty unless `complete` says the read was whole (`give` and the pickup check it).
+ pub fn inventory(host: &mut dyn ServerHost, player: PlayerRef) -> Vec<Option<ItemStack>> {
+     let mut inv = vec![None; 41];
+-    match player.inventory_slots(&*host) {
++    match player.with_inventory(host, |view| view.iter().filter_map(|(slot, stack)| stack.project().map(|stack| (slot, stack))).collect::<Vec<_>>()) {
+         Some(slots) => {
+             for (slot, stack) in slots {
+                 if (slot as usize) < 41 {
+@@ -95,7 +96,7 @@ pub fn inventory(host: &mut dyn ServerHost, player: PlayerRef) -> Vec<Option<Ite
+ 
+ /// Whether `inventory` reads every slot as it is (no slot holds an item the game can't hand over).
+ pub fn complete(host: &dyn Host, player: PlayerRef) -> bool {
+-    player.inventory_slots(host).is_some()
++    player.with_inventory(host, |view| view.iter().filter_map(|(slot, stack)| stack.project().map(|stack| (slot, stack))).collect::<Vec<_>>()).is_some()
+ }
+ 
+ pub fn set_slot(host: &mut dyn ServerHost, player: PlayerRef, slot: u32, stack: Option<ItemStack>) -> bool {
+@@ -177,7 +178,8 @@ pub fn give(host: &mut dyn ServerHost, player: PlayerRef, stack: &ItemStack) ->
+         // Some slot can't be read: the game's own Inventory.add knows what is where. What doesn't fit is thrown to
+         // the player (only they may pick it up), so nothing is left over.
+         return match player.give_stack(host, stack.clone()) {
+-            Ok(()) => 0,
++            Ok(None) => 0,
++            Ok(Some(rest)) => rest.count(),
+             Err(e) => {
+                 eprintln!("[sophisticatedcore] give_stack: {e:?}");
+                 stack.count()
+diff --git a/sophisticatedcore/src/starling_sync2.rs b/src/starling_sync2.rs
+new file mode 100644
+index 0000000..7ab0f9c
+--- /dev/null
++++ b/src/starling_sync2.rs
+@@ -0,0 +1,453 @@
++//! Starling's port to sync 2 of Sunrise's API (ed6772e2118): what changed shape around the mod's
++//! own code, so the code stays as written. The same file in every port that needs it
++//! (starling-ports/_shared/starling_sync2.rs).
++#![allow(dead_code)]
++
++use core::ops::ControlFlow;
++
++#[path = "starling_sync2_files.rs"]
++mod files;
++pub(crate) use files::*;
++#[path = "starling_sync2_settings.rs"]
++mod settings;
++pub(crate) use settings::*;
++#[path = "starling_sync2_menus.rs"]
++mod menus;
++pub(crate) use menus::*;
++#[path = "starling_sync2_hud.rs"]
++mod hud;
++pub(crate) use hud::*;
++#[path = "starling_sync2_attachments.rs"]
++mod attachments;
++pub(crate) use attachments::*;
++#[path = "starling_sync2_configs.rs"]
++mod configs;
++pub(crate) use configs::*;
++use std::sync::atomic::{AtomicBool, Ordering};
++
++/// Horizon's world phases, which Sunrise splits into server hooks (debt-re-wl): `server_started`
++/// (the world opened) and `server_stopped` (it fires once at the end of every run, a failed open
++/// included). The old `world_lifecycle` body runs from both with the phase rebuilt: the open, and
++/// at the stop a close when the world had opened, or a failed open when it never did. A failed
++/// close is not told apart from a final one (the stop says neither); mods handle both alike.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum WorldPhase {
++    WorldOpenReady,
++    WorldOpenFailed,
++    WorldCloseFinal,
++    WorldCloseFailed,
++}
++
++/// Horizon's `WorldLifecycleEvent`: the phase (its other fields no port read).
++pub(crate) struct WorldLifecycleEvent<'a> {
++    pub phase: WorldPhase,
++    _lent: core::marker::PhantomData<&'a ()>,
++}
++
++/// Whether `server_started` came since the last `server_stopped`: the open did not fail.
++static WORLD_OPEN: AtomicBool = AtomicBool::new(false);
++
++/// The phase `server_started` brings.
++pub(crate) fn world_started() -> WorldLifecycleEvent<'static> {
++    WORLD_OPEN.store(true, Ordering::Relaxed);
++    WorldLifecycleEvent { phase: WorldPhase::WorldOpenReady, _lent: core::marker::PhantomData }
++}
++
++/// The phase `server_stopped` brings: a close, or a failed open.
++pub(crate) fn world_stopped() -> WorldLifecycleEvent<'static> {
++    let phase = if WORLD_OPEN.swap(false, Ordering::Relaxed) {
++        WorldPhase::WorldCloseFinal
++    } else {
++        WorldPhase::WorldOpenFailed
++    };
++    WorldLifecycleEvent { phase, _lent: core::marker::PhantomData }
++}
++
++/// A command executor's answer as Sunrise takes it now: `Ok(n)` where it answered `Some(n)`, and a
++/// failure with no line of its own where it answered `None` (the mod said why itself, if at all).
++pub(crate) fn ok(answer: Option<i32>) -> Result<i32, Box<mod_api::Text>> {
++    answer.ok_or_else(|| Box::new(mod_api::Text::default()))
++}
++
++/// `Levels::list_levels`, which Sunrise lends as a visit now (`visit_levels`): the loaded server
++/// levels in creation order, none without a world or with the service unavailable, as before.
++pub(crate) trait LevelsList {
++    fn list_levels(&self) -> Vec<mod_api::LevelRef>;
++}
++
++/// The host's block and entity writes Sunrise moved onto the level they act in (debt-p3-07), on
++/// the level the old calls wrote: the one the hook runs in (`ServerHost::dimension`, "for a hook
++/// that isn't told which it runs in"), or the one named.
++pub(crate) trait HostLevelWrites {
++    /// `Level.setBlock` with `UPDATE_ALL`: true when the block changed.
++    fn set_block_property(&mut self, pos: [i32; 3], key: &str, value: &str) -> bool;
++    /// The same with `Level.setBlock`'s raw `flags`.
++    fn set_block_property_with(&mut self, pos: [i32; 3], key: &str, value: &str, flags: i32)
++    -> bool;
++    /// `Level.sendBlockUpdated` for the block entity at `pos`; nothing for an unloaded one.
++    fn block_entity_sync(&mut self, pos: [i32; 3]);
++    /// `/summon <kind> <pos> <nbt>` in `dimension`: the entity's id, None where it wasn't made.
++    fn summon(&mut self, dimension: &str, kind: &str, pos: [f64; 3], nbt: mod_api::Compound)
++    -> Option<u32>;
++}
++
++impl HostLevelWrites for dyn mod_api::ServerHost + '_ {
++    fn set_block_property(&mut self, pos: [i32; 3], key: &str, value: &str) -> bool {
++        HostLevelWrites::set_block_property_with(self, pos, key, value, 3)
++    }
++
++    fn set_block_property_with(
++        &mut self,
++        pos: [i32; 3],
++        key: &str,
++        value: &str,
++        flags: i32,
++    ) -> bool {
++        let Some(level) = self.level(self.dimension()) else {
++            return false;
++        };
++        let flags = mod_api::BlockUpdateFlags::from_bits_retain(flags);
++        level.set_block_property(self, pos, key, value, flags) == Ok(true)
++    }
++
++    fn block_entity_sync(&mut self, pos: [i32; 3]) {
++        let Some(level) = self.level(self.dimension()) else {
++            return;
++        };
++        if let Some(holder) = self.block_entity(level, pos) {
++            let _ = holder.sync(self);
++        }
++    }
++
++    fn summon(
++        &mut self,
++        dimension: &str,
++        kind: &str,
++        pos: [f64; 3],
++        nbt: mod_api::Compound,
++    ) -> Option<u32> {
++        let level = self.level(dimension)?;
++        level.summon(self, kind, pos, nbt).ok().flatten().map(|entity| entity.id())
++    }
++}
++
++/// The placer's look a `PlacementContext` gave as fields, which Sunrise keeps in its `source` now
++/// (placement-source): a player's, or for a directional placement (a dispenser) the direction it
++/// acts along, as vanilla's `DirectionalPlaceContext` answers (horizontal facing, North when it
++/// acts up or down; looking down or up; never sneaking).
++pub(crate) trait PlacementLook {
++    fn yaw(&self) -> f32;
++    fn pitch(&self) -> f32;
++    fn sneaking(&self) -> bool;
++}
++
++impl PlacementLook for mod_api::PlacementContext {
++    fn yaw(&self) -> f32 {
++        match self.source {
++            mod_api::PlacementSource::Player { yaw, .. } => yaw,
++            mod_api::PlacementSource::Directional { direction } => match direction {
++                mod_api::Direction::South => 0.0,
++                mod_api::Direction::West => 90.0,
++                mod_api::Direction::East => -90.0,
++                _ => 180.0,
++            },
++            _ => 0.0,
++        }
++    }
++
++    fn pitch(&self) -> f32 {
++        match self.source {
++            mod_api::PlacementSource::Player { pitch, .. } => pitch,
++            mod_api::PlacementSource::Directional { direction } => match direction {
++                mod_api::Direction::Down => 90.0,
++                mod_api::Direction::Up => -90.0,
++                _ => 0.0,
++            },
++            _ => 0.0,
++        }
++    }
++
++    fn sneaking(&self) -> bool {
++        matches!(self.source, mod_api::PlacementSource::Player { sneaking: true, .. })
++    }
++}
++
++/// `block_in_tag(block, "ns:tag")` on the host, which Sunrise reads through a resolved tag key now
++/// (debt-p3-08: `host.tags().block_in_tag(block, key)`): None where the name doesn't parse or the
++/// tags are unavailable, as an unknown tag was.
++pub(crate) trait HostTags {
++    fn block_in_tag(&self, block: mod_api::BlockKey, tag: &str) -> Option<bool>;
++}
++
++impl<H: mod_api::Host + ?Sized> HostTags for H {
++    fn block_in_tag(&self, block: mod_api::BlockKey, tag: &str) -> Option<bool> {
++        let id = mod_api::Identifier::parse(tag).ok()?;
++        let key = self.tags().key(&id)?;
++        self.tags().block_in_tag(block, key.typed())
++    }
++}
++
++/// `level.block_in_tag(block, "ns:tag")` on a level host, as `HostTags` on a host (debt-p3-08:
++/// `level.tags().block_in_tag(block, key)`).
++pub(crate) trait LevelTags {
++    fn block_in_tag(&self, block: mod_api::BlockKey, tag: &str) -> Option<bool>;
++}
++
++impl LevelTags for dyn mod_api::LevelHost + '_ {
++    fn block_in_tag(&self, block: mod_api::BlockKey, tag: &str) -> Option<bool> {
++        let id = mod_api::Identifier::parse(tag).ok()?;
++        let key = self.tags().key(&id)?;
++        self.tags().block_in_tag(block, key.typed())
++    }
++}
++
++/// `retain` on an event's checked list (drops and the like were a `Vec`): the entries `keep`
++/// refuses go, from the last, so the indices of those left stay as they were. An entry that can't
++/// be read is kept, as the list keeps it.
++pub(crate) trait HookListRetain<T> {
++    fn retain(&mut self, keep: impl FnMut(&T) -> bool);
++    /// `extend`: each entry pushed, a refused one left out (as the list refuses it).
++    fn extend(&mut self, entries: impl IntoIterator<Item = T>);
++}
++
++impl<T, E: core::fmt::Debug> HookListRetain<T> for mod_api::HookList<'_, T, E> {
++    fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
++        for index in (0..self.len()).rev() {
++            if self.get(index).is_some_and(|entry| !keep(&entry)) {
++                self.remove(index);
++            }
++        }
++    }
++
++    fn extend(&mut self, entries: impl IntoIterator<Item = T>) {
++        for entry in entries {
++            let _ = self.push(entry);
++        }
++    }
++}
++
++/// The level's shape reads as lists, which Sunrise lends as visits now (debt-p3-53): a block's
++/// local boxes (`visit_block_shape`) and the world-space collision boxes in an area
++/// (`visit_block_collisions`). None where the query was refused, as before.
++pub(crate) trait LevelShapes {
++    fn block_shape(
++        self,
++        host: &dyn mod_api::Host,
++        state: mod_api::BlockState,
++        pos: [i32; 3],
++        kind: mod_api::BlockShapeKind,
++    ) -> Option<Vec<[f64; 6]>>;
++    fn collision_boxes(self, host: &dyn mod_api::Host, area: [f64; 6]) -> Option<Vec<[f64; 6]>>;
++}
++
++impl LevelShapes for mod_api::LevelRef {
++    fn block_shape(
++        self,
++        host: &dyn mod_api::Host,
++        state: mod_api::BlockState,
++        pos: [i32; 3],
++        kind: mod_api::BlockShapeKind,
++    ) -> Option<Vec<[f64; 6]>> {
++        let mut boxes = Vec::new();
++        self.visit_block_shape(host, state, pos, kind, &mut |shape_box| {
++            boxes.push(shape_box);
++            ControlFlow::Continue(())
++        })?;
++        Some(boxes)
++    }
++
++    fn collision_boxes(self, host: &dyn mod_api::Host, area: [f64; 6]) -> Option<Vec<[f64; 6]>> {
++        let mut boxes = Vec::new();
++        self.visit_block_collisions(host, area, &mut |shape| {
++            boxes.extend(shape.boxes());
++            ControlFlow::Continue(())
++        })?;
++        Some(boxes)
++    }
++}
++
++/// `living.effects(host)`: the active effects as a list, which Sunrise lends as a visit now
++/// (`visit_effects`); None where the read was refused.
++pub(crate) trait LivingEffects {
++    fn effects(self, host: &dyn mod_api::Host) -> Option<Vec<mod_api::ActiveEffect>>;
++}
++
++impl LivingEffects for mod_api::LivingRef {
++    fn effects(self, host: &dyn mod_api::Host) -> Option<Vec<mod_api::ActiveEffect>> {
++        let mut effects = Vec::new();
++        self.visit_effects(host, &mut |effect| {
++            effects.push(effect);
++            ControlFlow::Continue(())
++        })
++        .ok()?;
++        Some(effects)
++    }
++}
++
++/// A stack written where Sunrise takes `Option<ItemStack>` now (`set_stack`): an empty one is the
++/// empty slot it meant.
++pub(crate) fn non_empty(stack: mod_api::ItemStack) -> Option<mod_api::ItemStack> {
++    (stack.count() > 0).then_some(stack)
++}
++
++/// `entity.passengers(host)`: the riders as a list, which Sunrise lends as a visit now
++/// (`visit_passengers`); None where the read was refused.
++pub(crate) trait EntityPassengers {
++    fn passengers(self, host: &dyn mod_api::Host) -> Option<Vec<mod_api::EntityRef>>;
++}
++
++impl EntityPassengers for mod_api::EntityRef {
++    fn passengers(self, host: &dyn mod_api::Host) -> Option<Vec<mod_api::EntityRef>> {
++        let mut riders = Vec::new();
++        self.visit_passengers(host, &mut |rider| {
++            riders.push(rider);
++            ControlFlow::Continue(())
++        })
++        .ok()?;
++        Some(riders)
++    }
++}
++
++/// `client_surface_heights(columns, heightmap)`: the local player's level's heights, in the
++/// columns' order, which Sunrise lends by column to a visit on the level now (debt-p3-33).
++pub(crate) trait ClientHeights {
++    fn client_surface_heights(
++        &self,
++        columns: &[(i32, i32)],
++        heightmap: mod_api::Heightmap,
++    ) -> Result<Vec<Option<i32>>, mod_api::LevelReadError>;
++}
++
++impl ClientHeights for dyn mod_api::ClientHost + '_ {
++    fn client_surface_heights(
++        &self,
++        columns: &[(i32, i32)],
++        heightmap: mod_api::Heightmap,
++    ) -> Result<Vec<Option<i32>>, mod_api::LevelReadError> {
++        let level = self
++            .local_player()
++            .and_then(|player| player.entity().level(self))
++            .ok_or(mod_api::LevelReadError::Unavailable)?;
++        let mut by_column = std::collections::HashMap::with_capacity(columns.len());
++        level.visit_surface_heights(self, columns, heightmap, &mut |column, height| {
++            by_column.insert(column, height);
++            ControlFlow::Continue(())
++        })?;
++        Ok(columns.iter().map(|column| by_column.get(column).copied().flatten()).collect())
++    }
++}
++
++/// Horizon's client `command` hook heard the line the player typed and said whether the mod ran it;
++/// Sunrise runs each registered usage's own executor with the parsed invocation. The old hook's
++/// body runs from the executor on the line rebuilt from the invocation (its literals, then its
++/// arguments as typed), and a run it claimed (`Flow::Cancel`) answers `Some(1)`.
++pub(crate) struct CommandEvent<'a> {
++    pub command: &'a str,
++}
++
++/// The old hook, implemented by the mod's type (its body as the mod wrote it).
++pub(crate) trait OldClientCommand: Default {
++    fn starling_command(&self, host: &mut dyn mod_api::ClientHost, event: &mut CommandEvent<'_>) -> mod_api::Flow;
++}
++
++/// The line `invocation` was typed as, as near as its parse keeps it.
++pub(crate) fn command_line(invocation: &mod_api::CommandInvocation) -> String {
++    let mut parts: Vec<String> = invocation.literals.clone();
++    for argument in &invocation.arguments {
++        parts.push(match &argument.value {
++            mod_api::CommandArgumentValue::String(text) => text.clone(),
++            mod_api::CommandArgumentValue::Integer(n) => n.to_string(),
++            mod_api::CommandArgumentValue::Long(n) => n.to_string(),
++            mod_api::CommandArgumentValue::Number(n) => n.to_string(),
++            mod_api::CommandArgumentValue::Boolean(b) => b.to_string(),
++            _ => String::new(),
++        });
++    }
++    parts.join(" ")
++}
++
++/// The executor every one of the mod's client usages gets: the old hook on the typed line.
++pub(crate) fn client_command<T: OldClientCommand + 'static>()
++-> impl Fn(&mut dyn mod_api::ClientHost, &mod_api::CommandInvocation) -> Option<i32> + Send + Sync + 'static {
++    |host, invocation| {
++        let line = command_line(invocation);
++        let mut event = CommandEvent { command: &line };
++        matches!(T::default().starling_command(host, &mut event), mod_api::Flow::Cancel).then_some(1)
++    }
++}
++
++/// `surface_heights(dimension, columns, heightmap)` on the server: that level's heights in the
++/// columns' order, which Sunrise lends by column to a visit on the level now (debt-p3-33).
++pub(crate) trait ServerHeights {
++    fn surface_heights(
++        &self,
++        dimension: &str,
++        columns: &[(i32, i32)],
++        heightmap: mod_api::Heightmap,
++    ) -> Result<Vec<Option<i32>>, mod_api::LevelReadError>;
++}
++
++impl ServerHeights for dyn mod_api::ServerHost + '_ {
++    fn surface_heights(
++        &self,
++        dimension: &str,
++        columns: &[(i32, i32)],
++        heightmap: mod_api::Heightmap,
++    ) -> Result<Vec<Option<i32>>, mod_api::LevelReadError> {
++        let level = self.level(dimension).ok_or(mod_api::LevelReadError::Unavailable)?;
++        let mut by_column = std::collections::HashMap::with_capacity(columns.len());
++        level.visit_surface_heights(self, columns, heightmap, &mut |column, height| {
++            by_column.insert(column, height);
++            ControlFlow::Continue(())
++        })?;
++        Ok(columns.iter().map(|column| by_column.get(column).copied().flatten()).collect())
++    }
++}
++
++/// A structure refusal with a message, as `StructureError(message)` was: Sunrise's takes an error
++/// as its cause now.
++#[derive(Debug)]
++struct StructureMessage(String);
++
++impl std::fmt::Display for StructureMessage {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(&self.0)
++    }
++}
++
++impl std::error::Error for StructureMessage {}
++
++pub(crate) fn structure_error(message: impl Into<String>) -> mod_api::StructureError {
++    mod_api::StructureError::new(StructureMessage(message.into()))
++}
++
++impl LevelsList for dyn mod_api::Levels + '_ {
++    fn list_levels(&self) -> Vec<mod_api::LevelRef> {
++        let mut levels = Vec::new();
++        let _ = self.visit_levels(&mut |level| {
++            levels.push(level);
++            ControlFlow::Continue(())
++        });
++        levels
++    }
++}
++
++/// `ServerHost::entity_by_uuid`, which Sunrise moved onto the level that holds the entity
++/// (level-entity-by-uuid): the hook's own level first (`ServerHost::dimension`), then the others of
++/// `host.levels()`, as vanilla's `ServerLevel.getEntityInAnyDimension(UUID)` asks them.
++pub(crate) trait AnyLevelEntity {
++    fn entity_by_uuid(&self, uuid: mod_api::EntityUuid) -> Option<mod_api::EntityRef>;
++}
++
++impl AnyLevelEntity for dyn mod_api::ServerHost + '_ {
++    fn entity_by_uuid(&self, uuid: mod_api::EntityUuid) -> Option<mod_api::EntityRef> {
++        let own = self.level(self.dimension());
++        if let Some(entity) = own.and_then(|level| level.entity_by_uuid(self, uuid)) {
++            return Some(entity);
++        }
++        LevelsList::list_levels(self.levels())
++            .into_iter()
++            .filter(|&level| Some(level) != own)
++            .find_map(|level| level.entity_by_uuid(self, uuid))
++    }
++}
+diff --git a/sophisticatedcore/src/starling_sync2_attachments.rs b/src/starling_sync2_attachments.rs
+new file mode 100644
+index 0000000..995cbdb
+--- /dev/null
++++ b/src/starling_sync2_attachments.rs
+@@ -0,0 +1,140 @@
++//! Horizon's `static X: AttachmentType<T> = AttachmentType { .. }` attachments, which Sunrise
++//! types through the `AttachmentKey<T>` its registration returns (debt-3r-typed-attachments): the
++//! static stays the mod's description of the attachment, `register_attachment` registers it from
++//! that description and keeps the key by id, and the static's reads and writes go through the key.
++//! They take the host now where they took `host.attachments()`.
++
++use std::any::Any;
++use std::sync::Mutex;
++
++/// Horizon's attachment description: the same fields the mods' statics fill.
++pub(crate) struct AttachmentType<T: 'static> {
++    pub namespace: &'static str,
++    pub name: &'static str,
++    pub default: fn() -> T,
++    pub codec: Option<mod_api::AttachmentCodec<T>>,
++    pub copy_on_death: bool,
++    pub sync: bool,
++}
++
++/// The keys registered, by `namespace:name`.
++static KEYS: Mutex<Vec<(String, Box<dyn Any + Send + Sync>)>> = Mutex::new(Vec::new());
++
++/// The codec of each synced attachment, by its value type, for `sync_encode` and `sync_decode`: Sunrise's sync
++/// codec takes the initial-sync flag the statics' codecs don't, and a function pointer can't carry which static
++/// it serves.
++static SYNCED: Mutex<Vec<(std::any::TypeId, &'static str, Box<dyn Any + Send + Sync>)>> = Mutex::new(Vec::new());
++
++/// Keeps `codec` as the sync codec of `id`'s value type; another attachment syncing that type is refused.
++fn synced<T: Send + Sync + 'static>(id: &'static str, codec: mod_api::AttachmentCodec<T>) -> Result<(), String> {
++    let mut synced = SYNCED.lock().unwrap_or_else(|e| e.into_inner());
++    let kind = std::any::TypeId::of::<T>();
++    if let Some((_, other, _)) = synced.iter().find(|(t, other, _)| *t == kind && *other != id) {
++        return Err(format!("{id}: {other} already syncs this value type"));
++    }
++    synced.retain(|(t, _, _)| *t != kind);
++    synced.push((kind, id, Box::new(codec)));
++    Ok(())
++}
++
++fn synced_codec<T: 'static>() -> Result<mod_api::AttachmentCodec<T>, mod_api::AttachmentError> {
++    let synced = SYNCED.lock().unwrap_or_else(|e| e.into_inner());
++    synced
++        .iter()
++        .find(|(t, _, _)| *t == std::any::TypeId::of::<T>())
++        .and_then(|(_, _, codec)| codec.downcast_ref::<mod_api::AttachmentCodec<T>>())
++        .copied()
++        .ok_or(mod_api::AttachmentError::TypeMismatch)
++}
++
++/// A synced value as its static's codec saves it, initial snapshot or update alike (as before).
++fn sync_encode<T: 'static>(
++    value: &T,
++    context: &mod_api::CodecContext,
++    _initial: bool,
++) -> Result<Option<mod_api::Compound>, mod_api::AttachmentError> {
++    (synced_codec::<T>()?.encode)(value, context)
++}
++
++fn sync_decode<T: 'static>(
++    synced: &mod_api::Compound,
++    context: &mod_api::CodecContext,
++) -> Result<T, mod_api::AttachmentError> {
++    (synced_codec::<T>()?.decode)(synced, context)
++}
++
++/// Registers `attachment` as its static describes it (the codec saves it, and syncs it when the
++/// static says so; copied on death when it says so), keeping the key for its reads and writes.
++pub(crate) fn register_attachment<T: Send + Sync + 'static>(
++    r: &mut (dyn mod_api::Registrar + '_),
++    attachment: &'static AttachmentType<T>,
++) -> Result<(), String> {
++    let id: &'static str = Box::leak(format!("{}:{}", attachment.namespace, attachment.name).into_boxed_str());
++    let mut descriptor = mod_api::AttachmentDescriptor::new(id, attachment.default);
++    if let Some(codec) = attachment.codec {
++        descriptor = descriptor.serialize(codec);
++        if attachment.sync {
++            synced(id, codec)?;
++            descriptor = descriptor.sync(mod_api::AttachmentSyncCodec::new(sync_encode::<T>, sync_decode::<T>));
++        }
++        if attachment.copy_on_death {
++            descriptor = descriptor.copy_on_death();
++        }
++    }
++    let key = r.register_attachment_type(descriptor)?;
++    let mut keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
++    keys.retain(|(kept, _)| kept != id);
++    keys.push((id.to_owned(), Box::new(key)));
++    Ok(())
++}
++
++impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
++    /// The key registration issued for this attachment.
++    pub(crate) fn key(&self) -> Result<mod_api::AttachmentKey<T>, mod_api::AttachmentError> {
++        let id = format!("{}:{}", self.namespace, self.name);
++        let keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
++        keys.iter()
++            .find(|(kept, _)| *kept == id)
++            .and_then(|(_, key)| key.downcast_ref::<mod_api::AttachmentKey<T>>())
++            .cloned()
++            .ok_or(mod_api::AttachmentError::TypeMismatch)
++    }
++
++    /// The value on `holder`, its default inserted where it has none.
++    pub(crate) fn get(&self, host: &mut dyn mod_api::Host, holder: mod_api::Holder) -> Result<T, mod_api::AttachmentError> {
++        self.key()?.get(host, holder, T::clone)
++    }
++
++    /// The value on `holder`, None where it has none (nothing inserted).
++    pub(crate) fn get_existing(
++        &self,
++        host: &mut dyn mod_api::Host,
++        holder: mod_api::Holder,
++    ) -> Result<Option<T>, mod_api::AttachmentError> {
++        self.key()?.get_existing(host, holder, |value| value.cloned())
++    }
++
++    /// Whether `holder` carries a value.
++    pub(crate) fn has(&self, host: &mut dyn mod_api::Host, holder: mod_api::Holder) -> Result<bool, mod_api::AttachmentError> {
++        self.key()?.has(host, holder)
++    }
++
++    /// Replaces the value on `holder`.
++    pub(crate) fn set(
++        &self,
++        host: &mut dyn mod_api::Host,
++        holder: mod_api::Holder,
++        value: T,
++    ) -> Result<(), mod_api::AttachmentError> {
++        self.key()?.set(host, holder, value)
++    }
++
++    /// Removes the value from `holder`, answering it.
++    pub(crate) fn remove(
++        &self,
++        host: &mut dyn mod_api::Host,
++        holder: mod_api::Holder,
++    ) -> Result<Option<T>, mod_api::AttachmentError> {
++        self.key()?.remove(host, holder)
++    }
++}
+diff --git a/sophisticatedcore/src/starling_sync2_configs.rs b/src/starling_sync2_configs.rs
+new file mode 100644
+index 0000000..1ab9123
+--- /dev/null
++++ b/src/starling_sync2_configs.rs
+@@ -0,0 +1,106 @@
++//! Horizon's config hooks (`register_configs`, `config_loading`, `config_reloading`,
++//! `config_unloading`), which Sunrise replaced with a registration in `register` and a listener of
++//! its own per file (debt-p3-25-native-config-roots). The mod's old hook bodies stay as
++//! `OldConfigs`; `register_configs` registers each config they declare, and its listener runs the
++//! old body for the event with the file as the old hooks were given it.
++
++use std::sync::Arc;
++
++/// A config the mod declares: `config/<mod id>-<kind>.toml` unless named, `default` when missing.
++pub(crate) struct Config {
++    pub mod_id: String,
++    pub kind: mod_api::ConfigKind,
++    pub file: String,
++    pub default: String,
++}
++
++fn suffix(kind: mod_api::ConfigKind) -> &'static str {
++    match kind {
++        mod_api::ConfigKind::Client => "client",
++        mod_api::ConfigKind::Common => "common",
++        _ => "server",
++    }
++}
++
++impl Config {
++    pub(crate) fn new(mod_id: &str, kind: mod_api::ConfigKind, default: &str) -> Self {
++        Self {
++            mod_id: mod_id.to_owned(),
++            kind,
++            file: format!("{mod_id}-{}.toml", suffix(kind)),
++            default: default.to_owned(),
++        }
++    }
++
++    /// The same in another file of `config/`, such as `mymod/machines.toml`.
++    pub(crate) fn file(mut self, file: &str) -> Self {
++        file.clone_into(&mut self.file);
++        self
++    }
++}
++
++/// A config file as read: its registered name and its text.
++pub(crate) struct ConfigFile {
++    pub mod_id: String,
++    pub kind: mod_api::ConfigKind,
++    pub file: String,
++    pub text: String,
++}
++
++pub(crate) struct RegisterConfigsEvent<'a> {
++    pub configs: &'a mut Vec<Config>,
++}
++
++pub(crate) struct ConfigLoadingEvent<'a> {
++    pub config: &'a ConfigFile,
++}
++
++pub(crate) struct ConfigReloadingEvent<'a> {
++    pub config: &'a ConfigFile,
++}
++
++pub(crate) struct ConfigUnloadingEvent<'a> {
++    pub config: &'a ConfigFile,
++}
++
++/// The mod's old config hooks, as it wrote them.
++pub(crate) trait OldConfigs: Default + Send + Sync + 'static {
++    fn starling_register_configs(&self, _event: &mut RegisterConfigsEvent<'_>) {}
++    fn starling_config_loading(&self, _context: &dyn mod_api::ConfigContext, _event: &mut ConfigLoadingEvent<'_>) {}
++    fn starling_config_reloading(&self, _host: mod_api::HostSide<'_>, _event: &mut ConfigReloadingEvent<'_>) {}
++    fn starling_config_unloading(&self, _host: &mut dyn mod_api::ServerHost, _event: &mut ConfigUnloadingEvent<'_>) {}
++}
++
++/// Registers every config the mod's `register_configs` declares, each with a listener that runs
++/// its old loading, reloading and unloading hooks (on the mod's shared state: `T::default()`).
++pub(crate) fn register_configs<T: OldConfigs>(r: &mut (dyn mod_api::Registrar + '_)) {
++    let mut configs = Vec::new();
++    T::default().starling_register_configs(&mut RegisterConfigsEvent { configs: &mut configs });
++    for config in configs {
++        let spec = mod_api::ConfigSpec::new(config.kind, config.default.clone()).file(config.file.clone());
++        let (mod_id, kind) = (config.mod_id.clone(), config.kind);
++        let listener = move |event: mod_api::ConfigEvent<'_>, snapshot: &mod_api::ConfigSnapshot| -> Result<(), String> {
++            let file = ConfigFile {
++                mod_id: mod_id.clone(),
++                kind,
++                file: snapshot.file.to_string_lossy().replace('\\', "/"),
++                text: snapshot.text.clone(),
++            };
++            let this = T::default();
++            match event {
++                mod_api::ConfigEvent::Loading(context) => {
++                    this.starling_config_loading(context, &mut ConfigLoadingEvent { config: &file })
++                }
++                mod_api::ConfigEvent::Reloading(host) => {
++                    this.starling_config_reloading(host, &mut ConfigReloadingEvent { config: &file })
++                }
++                mod_api::ConfigEvent::Unloading(host) => {
++                    this.starling_config_unloading(host, &mut ConfigUnloadingEvent { config: &file })
++                }
++                _ => {}
++            }
++            Ok(())
++        };
++        let _ = r.register_config(spec, Some(Arc::new(listener)));
++    }
++}
+diff --git a/sophisticatedcore/src/starling_sync2_files.rs b/src/starling_sync2_files.rs
+new file mode 100644
+index 0000000..1e14e5f
+--- /dev/null
++++ b/src/starling_sync2_files.rs
+@@ -0,0 +1,254 @@
++//! Horizon's checked mod files (`ConfigFiles`, `ConfigPath`, `ConfigFileError`), which Sunrise
++//! replaced with plain folders and `std::fs` (debt-p3-25-native-config-roots): the same calls, on
++//! the folders Sunrise names for them. Config files sit in the shared `config/` folder
++//! (`Host::config_dir`) and must be the mod's own (its `<id>/` folder, or `<id>.<ext>` /
++//! `<id>-<rest>` beside it); bulk data in `<instance>/sunrise-mod-data/<id>/`; world data in
++//! `<world>/sunrise-mod-data/<id>/`. Writes replace a file at once (a temporary file, renamed).
++
++use std::path::{Path, PathBuf};
++
++/// The mod's id: the crate's name (the package's `[lib]` name is the id).
++pub(crate) const MOD_ID: &str = env!("CARGO_CRATE_NAME");
++/// Bytes a config file may hold, read or written.
++pub(crate) const CONFIG_FILE_MAX: u64 = 4 << 20;
++/// Bytes a bulk or world data file may hold.
++pub(crate) const DATA_FILE_MAX: u64 = 64 << 20;
++
++/// A relative, `/`-separated path, checked once: no empty, `.`/`..`-like, reserved or
++/// separator-bearing component, on every platform.
++#[derive(Clone, Debug, PartialEq, Eq, Hash)]
++pub(crate) struct ConfigPath(String);
++
++impl ConfigPath {
++    /// Checks `path`, or refuses with `ConfigFileError::InvalidPath`.
++    pub(crate) fn new(path: &str) -> Result<Self, ConfigFileError> {
++        path.split('/')
++            .all(Self::is_valid_name)
++            .then(|| Self(path.to_owned()))
++            .ok_or(ConfigFileError::InvalidPath)
++    }
++
++    /// Whether a name is portable and safe.
++    pub(crate) fn is_valid_name(name: &str) -> bool {
++        if name.is_empty()
++            || name.ends_with(['.', ' '])
++            || name.chars().any(|c| {
++                c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
++            })
++        {
++            return false;
++        }
++        let base = name.split('.').next().unwrap_or(name);
++        if ["CON", "PRN", "AUX", "NUL"].iter().any(|reserved| base.eq_ignore_ascii_case(reserved)) {
++            return false;
++        }
++        let bytes = base.as_bytes();
++        !(bytes.len() == 4
++            && (bytes[..3].eq_ignore_ascii_case(b"COM") || bytes[..3].eq_ignore_ascii_case(b"LPT"))
++            && matches!(bytes[3], b'1'..=b'9'))
++    }
++
++    /// The path as written.
++    pub(crate) fn as_str(&self) -> &str {
++        &self.0
++    }
++
++    /// Whether the path is `mod_id`'s: its folder and anything in it, or `<id>.<ext>` /
++    /// `<id>-<rest>` beside it.
++    pub(crate) fn owned_by(&self, mod_id: &str) -> bool {
++        let (first, rest) = self.0.split_once('/').unwrap_or((&self.0, ""));
++        match first.strip_prefix(mod_id) {
++            Some("") => true,
++            Some(tail) => rest.is_empty() && (tail.starts_with('.') || tail.starts_with('-')),
++            None => false,
++        }
++    }
++}
++
++/// What a path holds.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum ConfigEntryKind {
++    File,
++    Folder,
++}
++
++/// A file's or folder's size and age (`java.io.File.length` / `lastModified`).
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct ConfigStat {
++    pub kind: ConfigEntryKind,
++    /// Bytes, for a file; 0 for a folder.
++    pub len: u64,
++    /// Milliseconds since the Unix epoch; 0 where the system doesn't say.
++    pub modified_millis: u64,
++}
++
++/// Why a file call was refused.
++#[derive(Clone, Debug, PartialEq, Eq)]
++#[non_exhaustive]
++pub(crate) enum ConfigFileError {
++    /// The path is another mod's, or `config/` itself.
++    NotOwned,
++    /// Not a path `ConfigPath::new` takes.
++    InvalidPath,
++    /// No current world save folder is open.
++    NoWorld,
++    /// More bytes than the root's per-file cap.
++    TooLarge,
++    /// Nothing is at that path.
++    NotFound,
++    /// A folder where a file was asked for.
++    NotAFile,
++    /// A symbolic link at the path, which could lead outside the root.
++    Symlink,
++    /// Any other failure of the file system, as it describes itself.
++    Io(String),
++}
++
++impl std::fmt::Display for ConfigFileError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(match self {
++            Self::NotOwned => "the path is not the calling mod's",
++            Self::InvalidPath => "not a checked relative file path",
++            Self::NoWorld => "no current world save is open",
++            Self::TooLarge => "too large",
++            Self::NotFound => "not found",
++            Self::NotAFile => "not a file",
++            Self::Symlink => "a symbolic link is on the path",
++            Self::Io(error) => error,
++        })
++    }
++}
++
++impl std::error::Error for ConfigFileError {}
++
++fn io(error: std::io::Error) -> ConfigFileError {
++    match error.kind() {
++        std::io::ErrorKind::NotFound => ConfigFileError::NotFound,
++        _ => ConfigFileError::Io(error.to_string()),
++    }
++}
++
++/// One root of the mod's files.
++pub(crate) struct ConfigFiles {
++    root: Option<PathBuf>,
++    /// Config files must name the mod's own (the root is shared).
++    owned: bool,
++    cap: u64,
++}
++
++impl ConfigFiles {
++    fn path(&self, file: &ConfigPath) -> Result<PathBuf, ConfigFileError> {
++        let root = self.root.as_ref().ok_or(ConfigFileError::NoWorld)?;
++        if self.owned && !file.owned_by(MOD_ID) {
++            return Err(ConfigFileError::NotOwned);
++        }
++        let path = root.join(file.as_str());
++        let mut at = root.clone();
++        for part in file.as_str().split('/') {
++            at.push(part);
++            if std::fs::symlink_metadata(&at).is_ok_and(|m| m.file_type().is_symlink()) {
++                return Err(ConfigFileError::Symlink);
++            }
++        }
++        Ok(path)
++    }
++
++    /// The file's bytes, at most the root's cap.
++    pub(crate) fn read(&self, file: &ConfigPath) -> Result<Vec<u8>, ConfigFileError> {
++        let path = self.path(file)?;
++        let meta = std::fs::metadata(&path).map_err(io)?;
++        if meta.is_dir() {
++            return Err(ConfigFileError::NotAFile);
++        }
++        if meta.len() > self.cap {
++            return Err(ConfigFileError::TooLarge);
++        }
++        std::fs::read(&path).map_err(io)
++    }
++
++    /// Replaces the file's bytes at once, making its folders when missing.
++    pub(crate) fn write(&self, file: &ConfigPath, bytes: &[u8]) -> Result<(), ConfigFileError> {
++        if bytes.len() as u64 > self.cap {
++            return Err(ConfigFileError::TooLarge);
++        }
++        let path = self.path(file)?;
++        if path.is_dir() {
++            return Err(ConfigFileError::NotAFile);
++        }
++        if let Some(parent) = path.parent() {
++            std::fs::create_dir_all(parent).map_err(io)?;
++        }
++        let temporary = temporary_beside(&path);
++        std::fs::write(&temporary, bytes).map_err(io)?;
++        std::fs::rename(&temporary, &path).map_err(|e| {
++            let _ = std::fs::remove_file(&temporary);
++            io(e)
++        })
++    }
++
++    /// What is at `path`; None where nothing is.
++    pub(crate) fn stat(&self, path: &ConfigPath) -> Result<Option<ConfigStat>, ConfigFileError> {
++        let at = self.path(path)?;
++        match std::fs::metadata(&at) {
++            Ok(meta) => Ok(Some(ConfigStat {
++                kind: if meta.is_dir() { ConfigEntryKind::Folder } else { ConfigEntryKind::File },
++                len: if meta.is_dir() { 0 } else { meta.len() },
++                modified_millis: meta
++                    .modified()
++                    .ok()
++                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
++                    .map_or(0, |d| d.as_millis() as u64),
++            })),
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
++            Err(e) => Err(io(e)),
++        }
++    }
++
++    /// Removes the file: `Ok(true)` when it was there, `Ok(false)` when nothing was.
++    pub(crate) fn remove(&self, file: &ConfigPath) -> Result<bool, ConfigFileError> {
++        let path = self.path(file)?;
++        if path.is_dir() {
++            return Err(ConfigFileError::NotAFile);
++        }
++        match std::fs::remove_file(&path) {
++            Ok(()) => Ok(true),
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
++            Err(e) => Err(io(e)),
++        }
++    }
++}
++
++fn temporary_beside(path: &Path) -> PathBuf {
++    let mut name = path.file_name().unwrap_or_default().to_os_string();
++    name.push(".starling-write");
++    path.with_file_name(name)
++}
++
++/// `config_files()` and `data_files()` on either side's host.
++pub(crate) trait HostFiles {
++    fn config_files(&self) -> ConfigFiles;
++    fn data_files(&self) -> ConfigFiles;
++}
++
++impl<H: mod_api::Host + ?Sized> HostFiles for H {
++    fn config_files(&self) -> ConfigFiles {
++        ConfigFiles { root: Some(self.config_dir().to_path_buf()), owned: true, cap: CONFIG_FILE_MAX }
++    }
++
++    fn data_files(&self) -> ConfigFiles {
++        let root = self.instance_dir().join("sunrise-mod-data").join(MOD_ID);
++        ConfigFiles { root: Some(root), owned: false, cap: DATA_FILE_MAX }
++    }
++}
++
++/// `world_data_files()` on the server's host: none without an open world.
++pub(crate) trait ServerFiles {
++    fn world_data_files(&self) -> ConfigFiles;
++}
++
++impl<H: mod_api::ServerHost + ?Sized> ServerFiles for H {
++    fn world_data_files(&self) -> ConfigFiles {
++        let root = self.world_dir().map(|world| world.join("sunrise-mod-data").join(MOD_ID));
++        ConfigFiles { root, owned: false, cap: DATA_FILE_MAX }
++    }
++}
+diff --git a/sophisticatedcore/src/starling_sync2_hud.rs b/src/starling_sync2_hud.rs
+new file mode 100644
+index 0000000..9c23a43
+--- /dev/null
++++ b/src/starling_sync2_hud.rs
+@@ -0,0 +1,84 @@
++//! Horizon's HUD corners (`Corner`, `Corners`), which Sunrise removed: each mod places its own
++//! boxes now (debt: render_gui_post's `event.corners` is gone). The same placement as before, for
++//! this mod's boxes in this frame: 2 px from the edges, stacked in each corner, the top right one
++//! starting below the active-effect icons (`hud_layer_bounds("minecraft:effects")`).
++
++const MARGIN: f32 = 2.0;
++
++/// A corner of the HUD.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) enum Corner {
++    TopLeft,
++    TopRight,
++    BottomLeft,
++    BottomRight,
++}
++
++impl Corner {
++    pub(crate) const ALL: [Corner; 4] = [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
++
++    pub(crate) fn name(self) -> &'static str {
++        match self {
++            Corner::TopLeft => "top_left",
++            Corner::TopRight => "top_right",
++            Corner::BottomLeft => "bottom_left",
++            Corner::BottomRight => "bottom_right",
++        }
++    }
++
++    pub(crate) fn label(self) -> &'static str {
++        match self {
++            Corner::TopLeft => "Top left",
++            Corner::TopRight => "Top right",
++            Corner::BottomLeft => "Bottom left",
++            Corner::BottomRight => "Bottom right",
++        }
++    }
++
++    pub(crate) fn parse(s: &str, default: Corner) -> Corner {
++        Self::ALL.into_iter().find(|c| c.name() == s).unwrap_or(default)
++    }
++
++    pub(crate) fn top(self) -> bool {
++        matches!(self, Corner::TopLeft | Corner::TopRight)
++    }
++
++    pub(crate) fn left(self) -> bool {
++        matches!(self, Corner::TopLeft | Corner::BottomLeft)
++    }
++}
++
++/// What each corner already holds this frame.
++pub(crate) struct Corners {
++    width: f32,
++    height: f32,
++    /// Distance from the corner's top or bottom edge, per `Corner::ALL`.
++    used: [f32; 4],
++}
++
++impl Corners {
++    /// `top_right` reserves the status effect icons' rows.
++    pub(crate) fn new(width: f32, height: f32, top_right: f32) -> Self {
++        Self { width, height, used: [0.0, top_right, 0.0, 0.0] }
++    }
++
++    /// The corners of the HUD `draw` paints, the effect icons kept clear.
++    pub(crate) fn hud(host: &dyn mod_api::ClientHost, draw: &dyn mod_api::DrawContext) -> Self {
++        let [width, height] = draw.size();
++        let effects = match host.hud_layer_bounds("minecraft:effects") {
++            Ok(Some([_, y, _, h])) => y + h,
++            _ => 0.0,
++        };
++        Self::new(width, height, effects)
++    }
++
++    /// The top-left position of a `w` x `h` box in `corner`, below (or above) what it holds.
++    pub(crate) fn place(&mut self, corner: Corner, w: f32, h: f32) -> (f32, f32) {
++        let i = Corner::ALL.iter().position(|c| *c == corner).unwrap_or(0);
++        let edge = self.used[i] + MARGIN;
++        self.used[i] = edge + h;
++        let x = if corner.left() { MARGIN } else { self.width - MARGIN - w };
++        let y = if corner.top() { edge } else { self.height - edge - h };
++        (x, y)
++    }
++}
+diff --git a/sophisticatedcore/src/starling_sync2_menus.rs b/src/starling_sync2_menus.rs
+new file mode 100644
+index 0000000..80253fb
+--- /dev/null
++++ b/src/starling_sync2_menus.rs
+@@ -0,0 +1,90 @@
++//! Horizon's native chest menus by player UUID and window id, which Sunrise moved onto `PlayerRef`
++//! and `MenuRef` (debt-p3-10, debt-p3-07), and its `menu_closed` notice, which Sunrise folds into
++//! `player_container_close` (debt-p3-67): the same calls and the same notice, rebuilt from them.
++
++/// `host.open_menu(uuid, rows, title, items, replace)`: the window id the menu opened as; None
++/// where no menu opened (the player is gone, a click is in progress, the open is deferred), and the
++/// stack refusal as it was.
++pub(crate) trait HostMenus {
++    fn open_menu(
++        &mut self,
++        uuid: u128,
++        rows: u8,
++        title: mod_api::Text,
++        items: Vec<Option<mod_api::ItemStack>>,
++        replace: mod_api::MenuReplace,
++    ) -> Result<Option<i32>, mod_api::StackWriteError>;
++    /// Closes the player's current menu, if any.
++    fn close_menu(&mut self, uuid: u128);
++    /// The player's open window `window`: None for another window or a player who isn't here.
++    fn menu(&self, uuid: u128, window: i32) -> Option<mod_api::MenuRef>;
++    /// Replaces the items of the player's open window `window`.
++    fn menu_set_items(
++        &mut self,
++        uuid: u128,
++        window: i32,
++        items: Vec<Option<mod_api::ItemStack>>,
++    ) -> Result<(), mod_api::MenuItemsRefusal>;
++}
++
++impl HostMenus for dyn mod_api::ServerHost + '_ {
++    fn open_menu(
++        &mut self,
++        uuid: u128,
++        rows: u8,
++        title: mod_api::Text,
++        items: Vec<Option<mod_api::ItemStack>>,
++        replace: mod_api::MenuReplace,
++    ) -> Result<Option<i32>, mod_api::StackWriteError> {
++        let Some(player) = self.player(uuid) else {
++            return Ok(None);
++        };
++        match player.open_chest_menu(self, rows, title, items, replace) {
++            Ok(menu) => Ok(menu.container_id(self)),
++            Err(mod_api::OpenMenuError::Stack(error)) => Err(error),
++            Err(_) => Ok(None),
++        }
++    }
++
++    fn close_menu(&mut self, uuid: u128) {
++        if let Some(menu) = self.player(uuid).and_then(|player| player.container_menu(self)) {
++            let _ = menu.close_container(self);
++        }
++    }
++
++    fn menu(&self, uuid: u128, window: i32) -> Option<mod_api::MenuRef> {
++        let menu = self.player(uuid)?.container_menu(self)?;
++        (menu.container_id(self) == Some(window)).then_some(menu)
++    }
++
++    fn menu_set_items(
++        &mut self,
++        uuid: u128,
++        window: i32,
++        items: Vec<Option<mod_api::ItemStack>>,
++    ) -> Result<(), mod_api::MenuItemsRefusal> {
++        let player = self.player(uuid).ok_or(mod_api::MenuItemsRefusal::NoPlayer)?;
++        let menu = player
++            .container_menu(self)
++            .filter(|menu| menu.container_id(self) == Some(window))
++            .ok_or(mod_api::MenuItemsRefusal::NotOpen)?;
++        menu.set_items(self, items)
++    }
++}
++
++/// Horizon's `MenuClosedEvent`: who closed which window (-1 for a menu with no window id).
++pub(crate) struct MenuClosedEvent {
++    pub uuid: u128,
++    pub window: i32,
++}
++
++/// The old notice for Sunrise's `player_container_close`.
++pub(crate) fn menu_closed(
++    host: &dyn mod_api::Host,
++    event: &mod_api::PlayerContainerCloseEvent<'_>,
++) -> MenuClosedEvent {
++    MenuClosedEvent {
++        uuid: event.player.uuid(),
++        window: event.menu.and_then(|menu| menu.container_id(host)).unwrap_or(-1),
++    }
++}
+diff --git a/sophisticatedcore/src/starling_sync2_settings.rs b/src/starling_sync2_settings.rs
+new file mode 100644
+index 0000000..2ffe00d
+--- /dev/null
++++ b/src/starling_sync2_settings.rs
+@@ -0,0 +1,146 @@
++//! Horizon's string-keyed mod settings, which Sunrise reads and writes through the `SettingKey` its
++//! registration returns (debt-p3-26-use-one-native-settings-owner-and-author), and its
++//! `setting_changed`, which Sunrise calls with a read-only host on either side (debt-p3-26-read-
++//! only-setting-changed). The keys are kept by name as the mod registers them, the reads and writes
++//! take the names again, and the old notice runs on the next client tick with the client host it
++//! had (`settings_changed`), at most a tick after the change.
++
++use std::sync::Mutex;
++
++/// The mod's settings by the name it registered them under.
++static KEYS: Mutex<Vec<(String, mod_api::SettingKey)>> = Mutex::new(Vec::new());
++/// Changes heard since the last client tick: (mod id, key). Bounded: a server never drains it.
++static CHANGES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
++const CHANGES_MAX: usize = 256;
++
++/// `Registrar::register_setting`, keeping the key under its name for the reads below.
++pub(crate) fn register_setting(
++    r: &mut (dyn mod_api::Registrar + '_),
++    spec: mod_api::SettingSpec,
++) -> Result<mod_api::SettingKey, mod_api::SettingError> {
++    let name = spec.key.clone();
++    let key = r.register_setting(spec)?;
++    let mut keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
++    keys.retain(|(kept, _)| *kept != name);
++    keys.push((name, key));
++    Ok(key)
++}
++
++/// The key registered under `name`.
++pub(crate) fn setting_key(name: &str) -> Option<mod_api::SettingKey> {
++    let keys = KEYS.lock().unwrap_or_else(|e| e.into_inner());
++    keys.iter().find(|(kept, _)| kept == name).map(|(_, key)| *key)
++}
++
++/// A setting's value as Horizon's settings file kept it.
++fn raw(value: mod_api::SettingValue) -> Option<String> {
++    Some(match value {
++        mod_api::SettingValue::Toggle(on) => on.to_string(),
++        mod_api::SettingValue::Choice(index) => index.to_string(),
++        mod_api::SettingValue::Range(number) => number.to_string(),
++        mod_api::SettingValue::Color(rgb) => format!("#{rgb:06x}"),
++        _ => return None,
++    })
++}
++
++/// A raw value read as the kind the setting has now.
++fn parse(current: mod_api::SettingValue, raw: &str) -> Option<mod_api::SettingValue> {
++    let raw = raw.trim();
++    Some(match current {
++        mod_api::SettingValue::Toggle(_) => mod_api::SettingValue::Toggle(raw.parse().ok()?),
++        mod_api::SettingValue::Choice(_) => mod_api::SettingValue::Choice(raw.parse().ok()?),
++        mod_api::SettingValue::Range(_) => mod_api::SettingValue::Range(raw.parse().ok()?),
++        mod_api::SettingValue::Color(_) => {
++            let hex = raw.trim_start_matches('#').trim_start_matches("0x");
++            mod_api::SettingValue::Color(u32::from_str_radix(hex, 16).ok()?)
++        }
++        _ => return None,
++    })
++}
++
++/// Horizon's setting reads by name: the player's value, else the default; None for a name the mod
++/// never registered (or another mod's: only the calling mod's settings are kept here).
++pub(crate) trait NamedSettings {
++    fn starling_setting_bool(&self, name: &str) -> Option<bool>;
++    fn starling_setting_choice(&self, name: &str) -> Option<u32>;
++    fn starling_setting_f64(&self, name: &str) -> Option<f64>;
++    fn starling_setting_color(&self, name: &str) -> Option<u32>;
++    /// The raw value, as the settings file keeps it.
++    fn starling_setting(&self, mod_id: &str, name: &str) -> Option<String>;
++}
++
++impl<H: mod_api::Host + ?Sized> NamedSettings for H {
++    fn starling_setting_bool(&self, name: &str) -> Option<bool> {
++        self.setting_bool(setting_key(name)?).ok()
++    }
++
++    fn starling_setting_choice(&self, name: &str) -> Option<u32> {
++        self.setting_choice(setting_key(name)?).ok()
++    }
++
++    fn starling_setting_f64(&self, name: &str) -> Option<f64> {
++        self.setting_f64(setting_key(name)?).ok()
++    }
++
++    fn starling_setting_color(&self, name: &str) -> Option<u32> {
++        match self.setting(setting_key(name)?).ok()? {
++            mod_api::SettingValue::Color(rgb) => Some(rgb),
++            _ => None,
++        }
++    }
++
++    fn starling_setting(&self, mod_id: &str, name: &str) -> Option<String> {
++        if mod_id != super::MOD_ID {
++            return None;
++        }
++        raw(self.setting(setting_key(name)?).ok()?)
++    }
++}
++
++/// Horizon's `set_setting(mod_id, key, raw)`: the raw value read as the setting's kind; an
++/// unregistered key, another mod's, or a value the kind can't take keeps the old value.
++pub(crate) trait SettingWrites {
++    fn starling_set_setting(&mut self, mod_id: &str, name: &str, value: &str);
++}
++
++impl SettingWrites for dyn mod_api::ClientHost + '_ {
++    fn starling_set_setting(&mut self, mod_id: &str, name: &str, value: &str) {
++        let Some(key) = setting_key(name).filter(|_| mod_id == super::MOD_ID) else {
++            return;
++        };
++        if let Some(value) = self.setting(key).ok().and_then(|current| parse(current, value)) {
++            let _ = self.set_setting(key, value);
++        }
++    }
++}
++
++impl SettingWrites for dyn mod_api::ServerHost + '_ {
++    fn starling_set_setting(&mut self, mod_id: &str, name: &str, value: &str) {
++        let Some(key) = setting_key(name).filter(|_| mod_id == super::MOD_ID) else {
++            return;
++        };
++        if let Some(value) = self.setting(key).ok().and_then(|current| parse(current, value)) {
++            let _ = self.set_setting(key, value);
++        }
++    }
++}
++
++/// Horizon's `SettingChangedEvent`: which of the mod's settings changed.
++pub(crate) struct SettingChange<'a> {
++    pub mod_id: &'a str,
++    pub key: &'a str,
++}
++
++/// Sunrise's `setting_changed`: kept for the next client tick (`settings_changed`).
++pub(crate) fn setting_changed_later(event: &mod_api::SettingChangedEvent<'_>) {
++    let mut changes = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
++    if changes.len() >= CHANGES_MAX {
++        changes.remove(0);
++    }
++    changes.push((event.mod_id.to_owned(), event.key.to_owned()));
++}
++
++/// The changes heard since the last call, oldest first: the client tick runs the old notice for each.
++pub(crate) fn settings_changed() -> Vec<(String, String)> {
++    std::mem::take(&mut *CHANGES.lock().unwrap_or_else(|e| e.into_inner()))
++}
+diff --git a/src/storage.rs b/src/storage.rs
+index b2e717c..4dd6844 100644
+--- a/src/storage.rs
++++ b/src/storage.rs
+@@ -17,7 +17,7 @@ use std::sync::Mutex;
+ 
+ use mod_api::{
+     BlockEntityRef, BlockUpdateFlags, Compound, Direction, Host, HostTransaction, Identifier, ItemResource,
+-    ItemStack, LevelRef, PlayerRef, ResourceHandler, ServerHost, SoundSource, Tag, Transaction,
++    ItemStack, LevelRef, PlayerRef, ResourceHandler, ServerHost, SoundSource, Tag, TransactionContext,
+ };
+ 
+ use crate::contents::{self, Contents, Nbt, custom_data, get_bool, get_int, get_str, put, set_custom_data};
+@@ -36,7 +36,7 @@ pub fn kind_of_block(id: &str) -> Option<&'static StorageItem> {
+ }
+ 
+ pub fn block_id(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> String {
+-    level.block(host, pos).map(|k| k.id(host)).unwrap_or_default()
++    level.block(host, pos).and_then(|k| k.id(host).map(str::to_owned)).unwrap_or_default()
+ }
+ 
+ pub fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
+@@ -626,7 +626,7 @@ pub fn use_tool(host: &mut dyn ServerHost, player: PlayerRef, slot: u32, held: &
+             places::set_slot(host, player, slot, left);
+         }
+         let at = pos.map(|v| f64::from(v) + 0.5);
+-        level.play_sound(host, "minecraft:item.armor.equip_leather", at, SoundSource::Blocks, 1.0, 1.2);
++        level.play_sound(host, "minecraft:item.armor.equip_leather", at, SoundSource::Blocks, 1.0, 1.2, None);
+         return true;
+     }
+     let Some((_, to)) = tier_upgrade(&held_id) else { return false };
+@@ -662,7 +662,7 @@ pub fn use_tool(host: &mut dyn ServerHost, player: PlayerRef, slot: u32, held: &
+                 places::set_slot(host, player, slot, held.clone().shrink(need));
+             }
+             let at = pos.map(|v| f64::from(v) + 0.5);
+-            level.play_sound(host, "minecraft:block.smithing_table.use", at, SoundSource::Blocks, 1.0, 1.0);
++            level.play_sound(host, "minecraft:block.smithing_table.use", at, SoundSource::Blocks, 1.0, 1.0, None);
+             true
+         }
+         None => false,
+@@ -789,35 +789,44 @@ pub fn look_point(host: &dyn Host, player: PlayerRef, pos: [i32; 3], facing: &st
+ /// what goes in passes the void upgrade. Reads the block entity's stack once and writes it back on each change.
+ pub struct Handler {
+     level: LevelRef,
+-    pos: [i32; 3],
+-    kind: &'static StorageItem,
++    at: [i32; 3],
++    /// Starling's port: Sunrise offers the capability from a read of the level alone, so the
++    /// storage behind it (its main half and kind, and whether it is packed) is found on first use;
++    /// a packed or missing storage then answers as an empty one.
++    site: Mutex<Option<Option<([i32; 3], &'static StorageItem)>>>,
+     cache: Mutex<Option<(ItemStack, Contents)>>,
+ }
+ 
+ impl Handler {
+-    pub fn new(host: &dyn Host, level: LevelRef, pos: [i32; 3]) -> Option<Handler> {
+-        let main = main_pos(host, level, pos);
+-        let kind = kind_of_block(&block_id(host, level, main))?;
+-        let st = read_be(host, level, main)?;
+-        if is_packed(&st) {
+-            return None;
+-        }
+-        Some(Handler { level, pos: main, kind, cache: Mutex::new(None) })
++    pub fn new(level: LevelRef, pos: [i32; 3]) -> Handler {
++        Handler { level, at: pos, site: Mutex::new(None), cache: Mutex::new(None) }
++    }
++
++    /// The storage's main half and kind, as the old provider found them.
++    fn site(&self, host: &dyn Host) -> Option<([i32; 3], &'static StorageItem)> {
++        *self.site.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| {
++            let main = main_pos(host, self.level, self.at);
++            let kind = kind_of_block(&block_id(host, self.level, main))?;
++            let st = read_be(host, self.level, main)?;
++            (!is_packed(&st)).then_some((main, kind))
++        })
+     }
+ 
+     fn with<R>(&self, host: &dyn Host, f: impl FnOnce(&ItemStack, &Contents) -> R) -> Option<R> {
++        let (pos, kind) = self.site(host)?;
+         let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+         if g.is_none() {
+-            let st = read_be(host, self.level, self.pos)?;
+-            let c = Contents::read(host, &st, self.kind);
++            let st = read_be(host, self.level, pos)?;
++            let c = Contents::read(host, &st, kind);
+             *g = Some((st, c));
+         }
+         g.as_ref().map(|(s, c)| f(s, c))
+     }
+ 
+-    fn store(&self, host: &mut dyn ServerHost, tx: &Transaction, mut st: ItemStack, c: Contents) -> bool {
+-        c.write(&*host, &mut st, self.kind);
+-        let Some(be) = host.block_entity(self.level, self.pos) else { return false };
++    fn store(&self, host: &mut dyn ServerHost, tx: &TransactionContext, mut st: ItemStack, c: Contents) -> bool {
++        let Some((pos, kind)) = self.site(&*host) else { return false };
++        c.write(&*host, &mut st, kind);
++        let Some(be) = host.block_entity(self.level, pos) else { return false };
+         let ok = be.set_item_slot(host, tx, 0, Some(st.clone())).is_ok_and(|b| b);
+         if ok {
+             *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((st, c));
+@@ -826,7 +835,8 @@ impl Handler {
+     }
+ 
+     fn limit(&self, host: &dyn Host, c: &Contents, stack: &ItemStack) -> u32 {
+-        upgrades::limit(host, stack, upgrades::multiplier(host, self.kind, &c.upgrades))
++        let Some((_, kind)) = self.site(host) else { return 0 };
++        upgrades::limit(host, stack, upgrades::multiplier(host, kind, &c.upgrades))
+     }
+ 
+     /// The void upgrade's answer for `stack`: Some(true) voids it all, Some(false) only what doesn't fit.
+@@ -853,21 +863,26 @@ impl ResourceHandler<ItemResource> for Handler {
+     fn amount(&self, host: &mut dyn ServerHost, index: usize) -> u32 {
+         self.with(&*host, |_, c| movable(c, index).map_or(0, |s| s.count())).unwrap_or(0)
+     }
+-    fn capacity(&self, host: &mut dyn ServerHost, _index: usize, resource: &ItemResource) -> u32 {
++    fn capacity(&self, host: &mut dyn ServerHost, _index: usize, resource: Option<&ItemResource>) -> u32 {
++        // The general limit, which Horizon's API never asked for, is unknown here.
++        let Some(resource) = resource else {
++            return u32::MAX;
++        };
+         let h: &dyn Host = &*host;
+         self.with(h, |_, c| self.limit(h, c, resource.as_stack())).unwrap_or(0)
+     }
+     fn is_valid(&self, host: &mut dyn ServerHost, _index: usize, resource: &ItemResource) -> bool {
+-        crate::menu::may_store(&*host, self.kind, resource.as_stack())
++        self.site(&*host).is_some_and(|(_, kind)| crate::menu::may_store(&*host, kind, resource.as_stack()))
+     }
+-    fn insert(&self, host: &mut dyn ServerHost, tx: &Transaction, index: usize, resource: &ItemResource, amount: u32) -> u32 {
++    fn insert_at(&self, host: &mut dyn ServerHost, tx: &TransactionContext, index: usize, resource: &ItemResource, amount: u32) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
++        Ok((|| -> u32 {
+         let h: &dyn Host = &*host;
+         let Some((st, mut c, lim, void)) = self.with(h, |s, c| {
+             (s.clone(), c.clone(), self.limit(h, c, resource.as_stack()), self.void(h, c, resource.as_stack()))
+         }) else {
+             return 0;
+         };
+-        if !crate::menu::may_store(&*host, self.kind, resource.as_stack()) {
++        if !self.site(&*host).is_some_and(|(_, kind)| crate::menu::may_store(&*host, kind, resource.as_stack())) {
+             return 0;
+         }
+         if void == Some(true) {
+@@ -887,8 +902,10 @@ impl ResourceHandler<ItemResource> for Handler {
+             }
+         }
+         if void == Some(false) { amount } else { put }
++    })())
+     }
+-    fn extract(&self, host: &mut dyn ServerHost, tx: &Transaction, index: usize, resource: &ItemResource, amount: u32) -> u32 {
++    fn extract_at(&self, host: &mut dyn ServerHost, tx: &TransactionContext, index: usize, resource: &ItemResource, amount: u32) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
++        Ok((|| -> u32 {
+         let Some((st, mut c)) = self.with(&*host, |s, c| (s.clone(), c.clone())) else { return 0 };
+         let Some(slot) = c.slots.get_mut(index) else { return 0 };
+         let Some(cur) = slot.clone() else { return 0 };
+@@ -901,15 +918,24 @@ impl ResourceHandler<ItemResource> for Handler {
+             return 0;
+         }
+         take
++    })())
+     }
+-    fn insert_any(&self, host: &mut dyn ServerHost, tx: &Transaction, resource: &ItemResource, amount: u32) -> u32 {
++    fn insert(&self, host: &mut dyn ServerHost, tx: &TransactionContext, resource: &ItemResource, amount: u32) -> Result<u32, mod_api::TransactionError<mod_api::Overanswered>> {
++        (|| -> Result<u32, mod_api::Overanswered> {
++        Ok(self.insert_anywhere(host, tx, resource, amount))
++    })().map_err(mod_api::TransactionError::Aborted)
++    }
++}
++
++impl Handler {
++    fn insert_anywhere(&self, host: &mut dyn ServerHost, tx: &TransactionContext, resource: &ItemResource, amount: u32) -> u32 {
+         let h: &dyn Host = &*host;
+         let Some((st, mut c, lim, void)) = self.with(h, |s, c| {
+             (s.clone(), c.clone(), self.limit(h, c, resource.as_stack()), self.void(h, c, resource.as_stack()))
+         }) else {
+             return 0;
+         };
+-        if !crate::menu::may_store(&*host, self.kind, resource.as_stack()) {
++        if !self.site(&*host).is_some_and(|(_, kind)| crate::menu::may_store(&*host, kind, resource.as_stack())) {
+             return 0;
+         }
+         if void == Some(true) {
+@@ -975,7 +1001,7 @@ fn hopper(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], kind: &Stor
+             if fits == 0 {
+                 continue;
+             }
+-            let got = host.transaction(|host, tx| Ok::<u32, ()>(src.extract(host, tx, i, &res, fits))).unwrap_or(0);
++            let got = host.transaction(|host, tx| Ok::<u32, ()>(src.extract_at(host, tx, i, &res, fits).unwrap_or(0))).unwrap_or(0);
+             if got > 0 {
+                 contents::insert(&mut c.slots, &stack, got, lim);
+                 left -= got;
+@@ -995,7 +1021,7 @@ fn hopper(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], kind: &Stor
+             let Some(st) = c.slots[i].clone().filter(|s| !contents::is_unknown(s)) else { continue };
+             let res = ItemResource::of(&st);
+             let n = st.count().min(left);
+-            let put = host.transaction(|host, tx| Ok::<u32, ()>(dst.insert_any(host, tx, &res, n))).unwrap_or(0);
++            let put = host.transaction(|host, tx| Ok::<u32, ()>(dst.insert(host, tx, &res, n).unwrap_or(0))).unwrap_or(0);
+             if put > 0 {
+                 c.slots[i] = st.clone().shrink(put);
+                 left -= put;
+@@ -1016,7 +1042,13 @@ fn magnet(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], kind: &Stor
+     let center = pos.map(|v| f64::from(v) + 0.5);
+     let min = [center[0] - r, center[1] - r, center[2] - r];
+     let max = [center[0] + r, center[1] + r, center[2] + r];
+-    let Some(ents) = level.entities_in(&*host, min, max) else { return false };
++    let mut ents = Vec::new();
++    if level.visit_entities_in(&*host, min, max, &mut |e| {
++        ents.push(e);
++        core::ops::ControlFlow::Continue(())
++    }).is_err() {
++        return false;
++    }
+     let m = upgrades::multiplier(&*host, kind, &c.upgrades);
+     let mut changed = false;
+     for e in ents {
+@@ -1024,7 +1056,7 @@ fn magnet(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], kind: &Stor
+         if item.pickup_delay(&*host).unwrap_or(0) > 0 {
+             continue;
+         }
+-        let Some(st) = item.stack(&*host) else { continue };
++        let Some(st) = item.with_stack(&*host, |stack| stack.project()).flatten() else { continue };
+         let wanted = ups.iter().any(|(u, k)| k.kind == Kind::Magnet && upgrades::matches(&*host, u, k, &st));
+         if !wanted || !crate::menu::may_store(&*host, kind, &st) {
+             continue;
+@@ -1040,7 +1072,7 @@ fn magnet(host: &mut dyn ServerHost, level: LevelRef, pos: [i32; 3], kind: &Stor
+                 let _ = item.entity().discard(host);
+             }
+             Some(rest) => {
+-                let _ = item.set_stack(host, rest);
++                let _ = item.set_stack(host, crate::starling_sync2::non_empty(rest));
+             }
+         }
+     }
+diff --git a/src/ticking.rs b/src/ticking.rs
+index 4d28cc3..82f5668 100644
+--- a/src/ticking.rs
++++ b/src/ticking.rs
+@@ -111,14 +111,20 @@ fn take_items(host: &mut dyn ServerHost, uuid: u128, list: &mut [Carried], r: f6
+     let Some(player) = host.player(uuid) else { return false };
+     let Some((dim, min, max)) = player_box(&*host, player, r, if magnet_only { r } else { 0.5 }) else { return false };
+     let Some(level) = host.level(&dim) else { return false };
+-    let Some(ents) = level.entities_in(&*host, min, max) else { return false };
++    let mut ents = Vec::new();
++    if level.visit_entities_in(&*host, min, max, &mut |e| {
++        ents.push(e);
++        core::ops::ControlFlow::Continue(())
++    }).is_err() {
++        return false;
++    }
+     let mut changed = false;
+     for e in ents {
+         let Some(item) = host.item_entity(e) else { continue };
+         if item.pickup_delay(&*host).unwrap_or(0) > 0 {
+             continue;
+         }
+-        let Some(orig) = item.stack(&*host) else { continue };
++        let Some(orig) = item.with_stack(&*host, |stack| stack.project()).flatten() else { continue };
+         let mut left = orig.count();
+         for c in list.iter_mut() {
+             if left == 0 {
+@@ -145,7 +151,7 @@ fn take_items(host: &mut dyn ServerHost, uuid: u128, list: &mut [Carried], r: f6
+                 let _ = item.entity().discard(host);
+             }
+             Some(rest) => {
+-                let _ = item.set_stack(host, rest);
++                let _ = item.set_stack(host, crate::starling_sync2::non_empty(rest));
+             }
+         }
+     }
+@@ -157,8 +163,16 @@ fn pull_xp(host: &mut dyn ServerHost, uuid: u128, r: f64) {
+     let Some(player) = host.player(uuid) else { return };
+     let Some((dim, min, max)) = player_box(&*host, player, r, r) else { return };
+     let Some(at) = player.entity().position(&*host) else { return };
+-    for orb in host.experience_orbs(&dim, min, max) {
+-        if let Some(e) = host.entity(orb.id) {
++    // Starling's port: Sunrise asks the level for the entities in the box (debt-p3-07); the
++    // orbs are the experience_orb ones among them.
++    let Some(level) = host.level(&dim) else { return };
++    let mut orbs = Vec::new();
++    let _ = level.visit_entities_in(&*host, min, max, &mut |entity| {
++        orbs.push(entity);
++        std::ops::ControlFlow::Continue(())
++    });
++    for e in orbs {
++        if e.kind(&*host).and_then(|kind| kind.id(&*host)).is_some_and(|id| &*id == "minecraft:experience_orb") {
+             let _ = e.teleport_to(host, at, None);
+         }
+     }
+@@ -432,7 +446,7 @@ pub fn interact(host: &mut dyn ServerHost, uuid: u128, loc: &Loc, level: mod_api
+             if fits == 0 {
+                 continue;
+             }
+-            let got = host.transaction(|host, tx| Ok::<u32, ()>(handler.extract(host, tx, i, &res, fits))).unwrap_or(0);
++            let got = host.transaction(|host, tx| Ok::<u32, ()>(handler.extract_at(host, tx, i, &res, fits).unwrap_or(0))).unwrap_or(0);
+             if got > 0 {
+                 contents::insert(&mut c.contents.slots, &stack, got, lim);
+                 moved_in += 1;
+@@ -447,7 +461,7 @@ pub fn interact(host: &mut dyn ServerHost, uuid: u128, loc: &Loc, level: mod_api
+             }
+             let res = mod_api::ItemResource::of(&stack);
+             let n = stack.count();
+-            let put = host.transaction(|host, tx| Ok::<u32, ()>(handler.insert_any(host, tx, &res, n))).unwrap_or(0);
++            let put = host.transaction(|host, tx| Ok::<u32, ()>(handler.insert(host, tx, &res, n).unwrap_or(0))).unwrap_or(0);
+             if put > 0 {
+                 c.contents.slots[i] = stack.clone().shrink(put);
+                 moved_out += 1;
