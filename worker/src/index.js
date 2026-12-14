@@ -123,7 +123,7 @@ export default {
       return answer(404, { error: NOT_HERE });
     } catch (e) {
       console.log(`${request.method} ${url.pathname}: ${e?.stack ?? e}`);
-      return answer(503, { error: UNAVAILABLE, detail: String(e?.message ?? e).slice(0, 300), tokenLength: env.GITHUB_TOKEN ? env.GITHUB_TOKEN.length : "none" });
+      return answer(503, { error: UNAVAILABLE, detail: String(e?.message ?? e).slice(0, 300), tokenLength: env.GITHUB_TOKEN ? env.GITHUB_TOKEN.length : "none", names: Object.keys(env).join(",") });
     }
   },
 };
